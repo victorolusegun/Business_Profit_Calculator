@@ -1,1 +1,0 @@
-from .transaction import Transaction, Class_Transaction
