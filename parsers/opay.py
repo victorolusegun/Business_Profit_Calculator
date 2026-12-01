@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from helpers.models import Transaction, WITHDRAWAL, TRANSFER, AIRTIME, OTHERS
+from helpers.models import Transaction, WITHDRAWAL, TRANSFER, AIRTIME, OTHERS, IGNORED
 from parsers.base import StatementParser, group_by_columns, is_number, to_float
 
 _HEADER_WORDS = ["Trans.", "Value", "Description", "Debit(₦)", "Credit(₦)",
@@ -8,17 +8,17 @@ _HEADER_WORDS = ["Trans.", "Value", "Description", "Debit(₦)", "Credit(₦)",
 _BAL = re.compile(r"^[\d,]+\.\d{2}$")
 _ROW_HALF_HEIGHT = 22  # pt; max distance a word can sit from its row's balance cell
 
-# ---- PROVISIONAL classification (only one OPay sample seen) -------------------
-# Edit this one function once you have more OPay statements.
-def classify(direction: str, description: str) -> str:
+# ---- PROVISIONAL classification (edit this one function as you learn more) -------
+def classify(direction: str, description: str, channel: str) -> str:
     d = description.lower()
-    if direction == "debit" and any(k in d for k in ("airtime", "data", "electric", "bill")):
-        return AIRTIME
-    if direction == "debit" and "transfer to" in d:
-        return TRANSFER
-    if direction == "credit" and d.startswith("transfer from"):
-        return WITHDRAWAL   # customer paid into the agent's POS wallet
-    return OTHERS
+    if direction == "debit":
+        if any(k in d for k in ("airtime", "data", "electric", "bill")):
+            return AIRTIME
+        return TRANSFER if "transfer to" in d else OTHERS
+    # credits: money received. Through the POS terminal = a customer cash-out.
+    if channel.strip().lower() == "pos" and d.startswith("transfer from"):
+        return WITHDRAWAL
+    return IGNORED   # e.g. 'Mobile' app transfers: not POS business
 
 
 class OPayParser(StatementParser):
@@ -33,6 +33,18 @@ class OPayParser(StatementParser):
     def account_name(cls, text):
         m = re.search(r"Account Name\s+Account Number\s*\n(.+?)\s+\d{8,}", text)
         return m.group(1).strip() if m else None
+
+    def verify(self, txns, first_page_text):
+        m = re.search(r"Credit Count\s+(\d+)\s+Total Credit\s+₦?\s*([\d,]+\.\d{2})", first_page_text)
+        if not m:
+            return []
+        count, total = int(m.group(1)), to_float(m.group(2))
+        credits = [t for t in txns if t.direction == "credit"]
+        got = sum(t.amount for t in credits)
+        if len(credits) != count or abs(got - total) > 0.01:
+            return [f"The statement says {count} credits totalling ₦{total:,.2f}, but {len(credits)} "
+                    f"(₦{got:,.2f}) were read. Some rows may be missing."]
+        return []
 
     def _bounds(self, page, prev):
         xs = {}
@@ -65,7 +77,7 @@ class OPayParser(StatementParser):
         return out
 
     def _row(self, cols):
-        when, _value_date, desc, debit, credit, balance, _channel, ref = (c.strip() for c in cols)
+        when, _value_date, desc, debit, credit, balance, channel, ref = (c.strip() for c in cols)
         try:
             ts = datetime.strptime(when, "%d %b %Y %H:%M:%S")
         except ValueError:
@@ -79,5 +91,5 @@ class OPayParser(StatementParser):
         return Transaction(
             provider=self.name, timestamp=ts, reference=ref.replace(" ", ""),
             description=" ".join(desc.split()), amount=amt, direction=direction,
-            balance=to_float(balance), kind=classify(direction, desc),
+            balance=to_float(balance), kind=classify(direction, desc, channel), channel=channel.strip(),
         )

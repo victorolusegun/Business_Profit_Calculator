@@ -9,4 +9,5 @@ Thumbs.db
 *.csv
 trial.py
 *.ipynb
-data
+data/
+*.txt

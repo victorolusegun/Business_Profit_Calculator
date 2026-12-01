@@ -1,11 +1,15 @@
 import pytest
 from pathlib import Path
-from helpers.statement import parse_statement, parse_statement_full, balance_breaks, UnknownProviderError
+from helpers.checks import balance_breaks
+from helpers.statement import parse_statement, parse_statement_full, UnknownProviderError
 from helpers.fees import agent_charge, service_charge
 
 FIX = Path(__file__).parent / "fixtures"
 PALM = FIX / "Monthly_Palmpay_0.pdf"
 OPAY = FIX / "Daily_Opay_0.pdf"
+OLD_PALM = FIX / "Daily_Palmpay_0.pdf"
+OPAY_MULTI = FIX / "Monthly_Opay_0.pdf"
+MONIE = FIX / "Daily_Moniepoint_0.pdf"
 pytestmark = pytest.mark.skipif(not (PALM.exists() and OPAY.exists()), reason="put sample PDFs in tests/fixtures/")
 
 
@@ -42,3 +46,29 @@ def test_self_transfers_removed():
     assert len(removed) == 73 and len(kept) == 1199
     assert all("PATIENCE" in t.description for t in removed)
     assert s.account_name == "PATIENCE OSHUWA OLUSEGUN"
+
+
+def test_legacy_single_line_palmpay():
+    s = parse_statement_full(OLD_PALM)
+    assert len(s.transactions) == 84 and s.warnings == []
+
+
+def test_opay_multipage_gets_every_credit():
+    s = parse_statement_full(OPAY_MULTI)
+    assert len(s.transactions) == 31
+    assert round(sum(t.amount for t in s.transactions), 2) == 707805.00
+    assert s.warnings == []   # header count/total reconcile
+
+
+def test_opay_own_name_credits_removed():
+    from helpers.filters import split_self_transfers
+    s = parse_statement_full(OPAY_MULTI)
+    own = [s.account_name, "PATIENCE OSHUWA OLUSEGUN"]
+    kept, removed = split_self_transfers(s.transactions, own)
+    assert len(removed) == 18 and len(kept) == 13
+
+
+def test_moniepoint_summary():
+    s = parse_statement_full(MONIE)
+    assert s.transactions == [] and s.summary.payment_charge == 250.0
+    assert (s.summary.payment_value, s.summary.payment_volume) == (118400.0, 5)

@@ -1,6 +1,6 @@
 """Fee logic. Knows nothing about providers or PDFs: (kind, amount) in, naira out."""
 from decimal import Decimal, ROUND_HALF_UP
-from helpers.models import Transaction, WITHDRAWAL, TRANSFER, AIRTIME
+from helpers.models import Transaction, WITHDRAWAL, TRANSFER, AIRTIME, IGNORED
 
 
 def _round_half_up(x: float) -> int:
@@ -19,7 +19,7 @@ def agent_charge(kind: str, amount: float) -> float:
         if amount <= x:
             return 100
         return _round_half_up(amount / x) * 100
-    if kind == AIRTIME:
+    if kind in (AIRTIME, IGNORED):
         return 0
     return 50  # OTHERS and anything unrecognised
 

@@ -5,6 +5,7 @@ from parsers.base import StatementParser, group_by_columns, is_number, to_float
 
 _ROW_START = re.compile(r"^\d{4}/\d{2}$")          # '2026/10' (date wrapped across lines)
 _DAY_SUMMARY = re.compile(r"^\d{4}/\d{2}/\d{2}$")  # '2026/10/03 In:NGN ...' lines
+_SINGLE_LINE = re.compile(r"^(\d{4}/\d{2}/\d{2}) (\d{2}:\d{2}:\d{2}) (\S+) (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)$")
 _HEADERS = ["Date", "Transaction", "Reference", "Amount", "Balance"]
 _DEFAULT_BOUNDS = [0, 90, 280, 450, 495]           # measured on the Oct 2026 layout
 
@@ -24,8 +25,14 @@ class PalmPayParser(StatementParser):
 
     @classmethod
     def account_name(cls, text):
-        m = re.search(r"Account Name:\s*(.+?)\s+Account Number", text)
+        m = re.search(r"Account Name:[ \t]*([^\n]+?)(?:[ \t]+Account Number|\n|$)", text)
         return m.group(1).strip() if m else None
+
+    def verify(self, txns, first_page_text):
+        from helpers.checks import balance_breaks
+        n = len(balance_breaks(txns))
+        return [f"{n} balance(s) don't follow from the previous row, so some rows may be "
+                "missing or misread."] if n else []
 
     def _bounds(self, page):
         found = {}
@@ -36,6 +43,32 @@ class PalmPayParser(StatementParser):
         return [found[h] for h in _HEADERS] if len(found) == len(_HEADERS) else _DEFAULT_BOUNDS
 
     def parse_pdf(self, pdf):
+        # PalmPay has shipped more than one layout. Try each; first one that yields rows wins.
+        for layout in (self._parse_wrapped_columns, self._parse_single_line):
+            rows = layout(pdf)
+            if rows:
+                return rows
+        return []
+
+    def _parse_single_line(self, pdf):
+        """Older layout: one text line per row, e.g.
+        '2026/03/25 07:43:18 <ref> 5074.5 8292.45' (no description column)."""
+        out = []
+        for page in pdf.pages:
+            for line in (page.extract_text() or "").split("\n"):
+                m = _SINGLE_LINE.match(line.strip())
+                if not m:
+                    continue
+                date, time, ref, amt, bal = m.groups()
+                amt = float(amt)
+                out.append(Transaction(
+                    provider=self.name, timestamp=datetime.strptime(f"{date} {time}", "%Y/%m/%d %H:%M:%S"),
+                    reference=ref, description="", amount=abs(amt),
+                    direction="credit" if amt >= 0 else "debit",
+                    balance=float(bal), kind=classify(ref)))
+        return out
+
+    def _parse_wrapped_columns(self, pdf):
         out, bounds, prev_cols = [], _DEFAULT_BOUNDS, None
         for page in pdf.pages:
             bounds = self._bounds(page)
