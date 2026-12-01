@@ -1,6 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import pdfplumber
-from helpers.models import Transaction
+from helpers.checks import balance_breaks  # noqa: F401  (re-exported)
+from helpers.models import Transaction, TerminalSummary
 from parsers import REGISTRY
 
 
@@ -13,6 +14,8 @@ class Statement:
     provider: str
     account_name: str | None
     transactions: list[Transaction]
+    warnings: list[str] = field(default_factory=list)
+    summary: TerminalSummary | None = None   # only for totals-only providers (Moniepoint)
 
 
 def parse_statement(path, provider: str | None = None) -> list[Transaction]:
@@ -20,8 +23,8 @@ def parse_statement(path, provider: str | None = None) -> list[Transaction]:
 
 
 def parse_statement_full(path, provider: str | None = None) -> Statement:
-    """Parse a statement PDF into provider-agnostic Transactions (oldest first).
-    provider: optional explicit name ('palmpay', 'opay'); otherwise auto-detected."""
+    """Parse a statement PDF. path may be a file path or a file-like object.
+    provider: optional explicit name; otherwise auto-detected from the first page."""
     with pdfplumber.open(path) as pdf:
         text = (pdf.pages[0].extract_text() or "") if pdf.pages else ""
         if provider:
@@ -31,17 +34,12 @@ def parse_statement_full(path, provider: str | None = None) -> Statement:
         if cls is None:
             raise UnknownProviderError(
                 "Couldn't recognise this statement. Supported: " + ", ".join(p.name for p in REGISTRY))
-        txns = cls().parse_pdf(pdf)
-        owner = cls.account_name(text)
+        parser = cls()
+        txns = parser.parse_pdf(pdf)
+        summary = parser.parse_summary(pdf)
     # Statements may list newest-first. Reverse first, then stable-sort, so rows that
     # share a timestamp (e.g. a debit and its refund) keep their true order.
     if txns and txns[0].timestamp > txns[-1].timestamp:
         txns.reverse()
-    return Statement(cls.name, owner, sorted(txns, key=lambda t: t.timestamp))
-
-
-def balance_breaks(txns: list[Transaction]) -> list[tuple[Transaction, Transaction]]:
-    """Pairs of consecutive transactions whose balances don't reconcile.
-    A non-empty result means the parser missed or misread rows."""
-    return [(a, b) for a, b in zip(txns, txns[1:])
-            if abs(a.balance + b.signed_amount - b.balance) > 0.01]
+    txns = sorted(txns, key=lambda t: t.timestamp)
+    return Statement(cls.name, cls.account_name(text), txns, parser.verify(txns, text), summary)

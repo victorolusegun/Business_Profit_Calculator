@@ -37,5 +37,13 @@ class StatementParser(ABC):
     def account_name(cls, first_page_text: str) -> str | None:
         return None
 
+    def verify(self, txns: list[Transaction], first_page_text: str) -> list[str]:
+        """Return human-readable warnings if the parse looks incomplete. txns is oldest-first."""
+        return []
+
+    def parse_summary(self, pdf):
+        """Totals-only providers override this (see MoniepointParser)."""
+        return None
+
     @abstractmethod
     def parse_pdf(self, pdf: "pdfplumber.PDF") -> list[Transaction]: ...
